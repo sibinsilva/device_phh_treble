@@ -63,6 +63,15 @@ xiaomi_toggle_dt2w_ioctl() {
 }
 
 restartAudio() {
+    # Restarting audioserver during boot can leave it down (init restart
+    # backoff) exactly when system_server starts AudioService. In that
+    # window, AudioService fails to fetch audio product strategies and
+    # never initialises volume groups, resulting in NaN volume and no
+    # audio until the next reboot.
+    if [ "$(getprop sys.boot_completed)" != "1" ]; then
+        log -t phh-prop-handler "skipped restartAudio during boot"
+        return 0
+    fi
     setprop ctl.restart audioserver
     audioHal="$(getprop |sed -nE 's/.*init\.svc\.(.*audio-hal[^]]*).*/\1/p')"
     setprop ctl.restart "$audioHal"
