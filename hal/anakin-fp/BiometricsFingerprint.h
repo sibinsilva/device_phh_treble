@@ -47,6 +47,7 @@ using ::android::hardware::Void;
 using ::android::hardware::hidl_vec;
 using ::android::hardware::hidl_string;
 using ::android::sp;
+using ::android::wp;
 using ::vendor::goodix::hardware::biometrics::fingerprint::V2_1::IGoodixFingerprintDaemon;
 
 struct BiometricsFingerprint : public IBiometricsFingerprint {
@@ -56,6 +57,7 @@ public:
 
     // Method to wrap legacy HAL with BiometricsFingerprint class
     static IBiometricsFingerprint* getInstance();
+    bool hasBackend() const { return mDevice != nullptr || mVendorHal != nullptr; }
 
     // Methods from ::android::hardware::biometrics::fingerprint::V2_3::IBiometricsFingerprint follow.
     Return<uint64_t> setNotify(const sp<IBiometricsFingerprintClientCallback>& clientCallback) override;
@@ -78,8 +80,14 @@ private:
         unsigned int command;
     };
 
+    struct VendorHalDeathRecipient : public ::android::hardware::hidl_death_recipient {
+        void serviceDied(uint64_t cookie,
+                const wp<::android::hidl::base::V1_0::IBase>& who) override;
+    };
+
     static fingerprint_device_t* openHal();
     static void notify(const fingerprint_msg_t *msg); /* Static callback for legacy HAL implementation */
+    [[noreturn]] static void restartForVendorHal(const char* reason);
     static Return<RequestStatus> ErrorFilter(int32_t error);
     static FingerprintError VendorErrorFilter(int32_t error, int32_t* vendorCode);
     static FingerprintAcquiredInfo VendorAcquiredFilter(int32_t error, int32_t* vendorCode);
@@ -92,6 +100,7 @@ private:
     // Vendor @2.1-service object, used for the 2.1 calls when the legacy
     // module can't be loaded here because the vendor process owns the sensor.
     sp<::android::hardware::biometrics::fingerprint::V2_1::IBiometricsFingerprint> mVendorHal;
+    sp<VendorHalDeathRecipient> mVendorDeathRecipient;
     sp<IGoodixFingerprintDaemon> mGoodixFingerprintDaemon;
     // Keep the vendor-specific 200001/200002/200003 protocol serialized.
     // A plain command-only queue allowed a delayed command from the previous

@@ -317,6 +317,17 @@ class VendorCallbackFilter : public IBiometricsFingerprintClientCallback {
     sp<IBiometricsFingerprintClientCallback> mClient;
 };
 
+[[noreturn]] void BiometricsFingerprint::restartForVendorHal(const char* reason) {
+    ALOGE("vendor fingerprint HAL lost (%s); exiting so init restarts anakin after it",
+            reason);
+    _exit(1);
+}
+
+void BiometricsFingerprint::VendorHalDeathRecipient::serviceDied(
+        uint64_t, const wp<::android::hidl::base::V1_0::IBase>&) {
+    BiometricsFingerprint::restartForVendorHal("binder death notification");
+}
+
 BiometricsFingerprint::BiometricsFingerprint() : mClientCallback(nullptr), mDevice(nullptr) {
     sInstance = this; // keep track of the most recent instance
     mDevice = openHal();
@@ -328,6 +339,15 @@ BiometricsFingerprint::BiometricsFingerprint() : mClientCallback(nullptr), mDevi
         mVendorHal = ::android::hardware::biometrics::fingerprint::V2_1::
                 IBiometricsFingerprint::tryGetService();
         if (mVendorHal != nullptr) {
+            mVendorDeathRecipient = new VendorHalDeathRecipient();
+            const Return<bool> linked =
+                    mVendorHal->linkToDeath(mVendorDeathRecipient, 0);
+            if (!linked.isOk() || !linked) {
+                ALOGE("failed to link to vendor fingerprint HAL death: %s",
+                        linked.isOk() ? "linkToDeath returned false"
+                                : linked.description().c_str());
+                restartForVendorHal("linkToDeath failed");
+            }
             ALOGI("forwarding fingerprint 2.1 calls to the vendor service");
         } else {
             ALOGE("vendor fingerprint service unavailable, 2.1 calls will fail");
@@ -456,6 +476,10 @@ void BiometricsFingerprint::enqueueGoodixCommand(unsigned int command,
 
 BiometricsFingerprint::~BiometricsFingerprint() {
     ALOGV("~BiometricsFingerprint()");
+    if (mVendorHal != nullptr && mVendorDeathRecipient != nullptr) {
+        mVendorHal->unlinkToDeath(mVendorDeathRecipient);
+        mVendorDeathRecipient = nullptr;
+    }
     if (mDevice == nullptr) {
         ALOGE("No valid device");
         return;
@@ -612,8 +636,12 @@ Return<uint64_t> BiometricsFingerprint::setNotify(
     std::lock_guard<std::mutex> lock(mClientCallbackMutex);
     mClientCallback = clientCallback;
     if (mDevice == nullptr && mVendorHal != nullptr) {
-        return mVendorHal->setNotify(clientCallback == nullptr ? nullptr
+        auto ret = mVendorHal->setNotify(clientCallback == nullptr ? nullptr
                 : new VendorCallbackFilter(clientCallback));
+        if (!ret.isOk()) {
+            restartForVendorHal(ret.description().c_str());
+        }
+        return ret;
     }
     // This is here because HAL 2.3 doesn't have a way to propagate a
     // unique token for its driver. Subsequent versions should send a unique
@@ -625,7 +653,11 @@ Return<uint64_t> BiometricsFingerprint::setNotify(
 Return<uint64_t> BiometricsFingerprint::preEnroll()  {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->preEnroll();
+            auto ret = mVendorHal->preEnroll();
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("preEnroll: mDevice is null, no legacy fingerprint module loaded");
         return 0;
@@ -637,7 +669,11 @@ Return<RequestStatus> BiometricsFingerprint::enroll(const hidl_array<uint8_t, 69
         uint32_t gid, uint32_t timeoutSec) {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->enroll(hat, gid, timeoutSec);
+            auto ret = mVendorHal->enroll(hat, gid, timeoutSec);
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("enroll: mDevice is null, no legacy fingerprint module loaded");
         return RequestStatus::SYS_UNKNOWN;
@@ -650,7 +686,11 @@ Return<RequestStatus> BiometricsFingerprint::enroll(const hidl_array<uint8_t, 69
 Return<RequestStatus> BiometricsFingerprint::postEnroll() {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->postEnroll();
+            auto ret = mVendorHal->postEnroll();
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("postEnroll: mDevice is null, no legacy fingerprint module loaded");
         return RequestStatus::SYS_UNKNOWN;
@@ -661,7 +701,11 @@ Return<RequestStatus> BiometricsFingerprint::postEnroll() {
 Return<uint64_t> BiometricsFingerprint::getAuthenticatorId() {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->getAuthenticatorId();
+            auto ret = mVendorHal->getAuthenticatorId();
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("getAuthenticatorId: mDevice is null, no legacy fingerprint module loaded");
         return 0;
@@ -672,7 +716,11 @@ Return<uint64_t> BiometricsFingerprint::getAuthenticatorId() {
 Return<RequestStatus> BiometricsFingerprint::cancel() {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->cancel();
+            auto ret = mVendorHal->cancel();
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("cancel: mDevice is null, no legacy fingerprint module loaded");
         return RequestStatus::SYS_UNKNOWN;
@@ -683,7 +731,11 @@ Return<RequestStatus> BiometricsFingerprint::cancel() {
 Return<RequestStatus> BiometricsFingerprint::enumerate()  {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->enumerate();
+            auto ret = mVendorHal->enumerate();
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("enumerate: mDevice is null, no legacy fingerprint module loaded");
         return RequestStatus::SYS_UNKNOWN;
@@ -694,7 +746,11 @@ Return<RequestStatus> BiometricsFingerprint::enumerate()  {
 Return<RequestStatus> BiometricsFingerprint::remove(uint32_t gid, uint32_t fid) {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->remove(gid, fid);
+            auto ret = mVendorHal->remove(gid, fid);
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("remove: mDevice is null, no legacy fingerprint module loaded");
         return RequestStatus::SYS_UNKNOWN;
@@ -706,7 +762,11 @@ Return<RequestStatus> BiometricsFingerprint::setActiveGroup(uint32_t gid,
         const hidl_string& storePath) {
     if (mDevice == nullptr && mVendorHal != nullptr) {
         // The vendor service validates the path against its own permissions.
-        return mVendorHal->setActiveGroup(gid, storePath);
+        auto ret = mVendorHal->setActiveGroup(gid, storePath);
+        if (!ret.isOk()) {
+            restartForVendorHal(ret.description().c_str());
+        }
+        return ret;
     }
     if (storePath.size() >= PATH_MAX || storePath.size() <= 0) {
         ALOGE("Bad path length: %zd", storePath.size());
@@ -732,7 +792,11 @@ Return<RequestStatus> BiometricsFingerprint::authenticate(uint64_t operationId,
         uint32_t gid) {
     if (mDevice == nullptr) {
         if (mVendorHal != nullptr) {
-            return mVendorHal->authenticate(operationId, gid);
+            auto ret = mVendorHal->authenticate(operationId, gid);
+            if (!ret.isOk()) {
+                restartForVendorHal(ret.description().c_str());
+            }
+            return ret;
         }
         ALOGE("authenticate: mDevice is null, no legacy fingerprint module loaded");
         return RequestStatus::SYS_UNKNOWN;

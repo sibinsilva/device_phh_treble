@@ -68,6 +68,10 @@ int main() {
         LOG(ERROR) << "Can not create an instance of Fingerprint HAL Adapter BiometricsFingerprint Iface, exiting.";
         goto shutdown;
     }
+    if (!biometricsFingerprint->hasBackend()) {
+        LOG(ERROR) << "Neither legacy module nor vendor fingerprint HAL is available; exiting for retry.";
+        goto shutdown;
+    }
 
     configureRpcThreadpool(1, true /*callerWillJoin*/);
 
